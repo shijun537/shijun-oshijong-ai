@@ -101,7 +101,13 @@ def render(pos, facts, main_ranked, probs, conf, main_name="it_01000", overall_n
     if conf["split"]:
         reasons.append("打ち方の違う二つの AI で答えが分かれました。")
     if conf["unexplained"]:
-        reasons.append(f"計算で分かる違いでは、AI が {name(top)} を選ぶ理由を説明できません。")
+        # 12/25 の M4（Shijun さんの確かめ）で「説明できない」は B（人なら形の良さや么九牌の整理で説明できる）。
+        # 決めておいたとおり1回だけ直す: 事実の違いが無いときと、2番目に有利な事実だけのときを分けて書く。
+        if not any(v for v in conf["favors"].values()):
+            reasons.append("数えている事実では一番目と二番目に差がありません。"
+                           "形の良さなど、まだ数えていない違いで選んだのかもしれません。")
+        else:
+            reasons.append("数えている事実は二番目の手に有利です。形の良さなど、まだ数えていない違いで選んだのかもしれません。")
     if conf["rule_mismatch"]:
         reasons.append("学習したルールと順位の点の付け方が違うので、合わないことがあります。")
     for f in conf["assumed"]:

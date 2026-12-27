@@ -142,6 +142,8 @@ def danger_text(pos, f):
         rel = SEAT_JA[(r - pos["seat"]) % 4]
         # 字牌の分類名には数字が入るので、文には事実の表の枚数（honor_seen）で書く（12/25 の M1 の外れの直し）
         label = c if not c.startswith("字牌") else f"字牌（ほかに{f['honor_seen']}枚見え）"
+        if c == "筋":    # 12/25 の M4 の答え（8番）から: 筋でも単騎・双碰には当たる
+            label = "筋（単騎・双碰には当たりうる）"
         parts.append(f"{rel}の立直に{label}")
     return "、".join(parts)
 

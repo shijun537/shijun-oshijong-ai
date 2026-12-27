@@ -143,6 +143,8 @@ def test_favors_and_unexplained():
     facts = facts_for(p)
     conf = assess(p, facts, [(27, 2.0), (31, 1.9)], [(31, 3.0), (27, 1.0)], threshold=0.5)
     assert conf["hesitate"] and conf["split"] and conf["unexplained"]   # 東と白で事実の違いが無い → 説明できない
+    text, _ = render(p, facts, [(27, 2.0), (31, 1.9)], {27: 0.5, 31: 0.5}, conf, "it_01000", None)
+    assert "一番目と二番目に差がありません" in text and "説明できません" not in text
     assert threshold_from([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]) == 0.4
     print("有利な事実と c4: OK")
 
