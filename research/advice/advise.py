@@ -69,6 +69,10 @@ def under_riichi(pos):
     return any(pos["riichi"][s] for s in range(4) if s != pos["seat"])
 
 
+def _ur(r):
+    return r["ur"] if "ur" in r else under_riichi(r["position"])
+
+
 def choose(rows, n, seed, label):
     """立直がかかっている局面を3割以上、1半荘から1局面まで、決まった乱数で選ぶ。"""
     rnd = random.Random(f"{seed}:{label}")
@@ -83,14 +87,20 @@ def choose(rows, n, seed, label):
         for g in games:
             if len(picked) >= quota or g in used:
                 continue
-            pool = [r for r in by_game[g] if want_riichi is None or under_riichi(r["position"]) == want_riichi]
+            pool = [r for r in by_game[g] if want_riichi is None or _ur(r) == want_riichi]
             if pool:
                 picked.append(rnd.choice(sorted(pool, key=lambda r: (r["ky"], r["seat"], r["dahai_n"]))))
                 used.add(g)
     return picked
 
 
+def _key(r):
+    return (r["ky"], r["seat"], r["dahai_n"])
+
+
 def pick(args):
+    """局面を選ぶ。12/27: 全局面の表を持つと PC でメモリが足りなくなったので、1回目は選ぶのに要る欄（半荘・局・席・
+    打牌の番号・立直がかかっているか）だけを持ち、選んだ局面だけ2回目に牌譜から作り直す。選び方（乱数の使い方）は前と同じ。"""
     files = sorted(p for p in args.games_dir.glob("*/*.json.gz") if args.since <= p.parent.name <= args.until)
     exclude = set()
     for ex in args.exclude or []:
@@ -105,27 +115,40 @@ def pick(args):
         gid = game_id(ev, p)
         if gid in exclude:
             continue
+        fs = str(p)                      # 同じ半荘の行で1つの文字列を使い回す（メモリを減らす）
         for r in positions_in_game(ev, p, gid):
-            if sum(1 for c in r["position"]["hand"] if c) >= 2 and r["position"]["scores"]:
-                rows.append(r)
+            pos = r["position"]
+            if sum(1 for c in pos["hand"] if c) >= 2 and pos["scores"]:
+                rows.append({"g": gid, "file": fs, "ky": r["ky"], "seat": r["seat"], "dahai_n": r["dahai_n"],
+                             "ur": under_riichi(pos)})
     games = sorted({r["g"] for r in rows})
     random.Random(f"{args.seed}:split").shuffle(games)
     tune_g = set(games[:int(len(games) * TUNE_GAME_SHARE)])
     tune = choose([r for r in rows if r["g"] in tune_g], N_TUNE, args.seed, "tune")
     test = choose([r for r in rows if r["g"] not in tune_g], N_TEST, args.seed, "test")
     assert not ({r["g"] for r in tune} & {r["g"] for r in test})
+    n_rows = len(rows)
+    del rows
     if args.expect_same:   # 同じ試験の組を作り直せたか（12/27: 欄を足して選び直すとき）
         old = {f"{r['g']}:{r['ky']}:{r['seat']}:{r['dahai_n']}" for r in _read_jsonl(args.expect_same)}
         new = {f"{r['g']}:{r['ky']}:{r['seat']}:{r['dahai_n']}" for r in test}
         print(f"前の試験の組と同じ局面: {len(old & new)} / 前 {len(old)}・今 {len(new)}")
         if old != new:
             raise SystemExit("選び直した試験の組が前と違います。止めます（同じ組で比べられない）。")
+    full = {}
+    for f in sorted({r["file"] for r in tune + test}):
+        ev = read_events(f)
+        gid = game_id(ev, f)
+        for r in positions_in_game(ev, f, gid):
+            full[(gid,) + _key(r)] = r
+    tune = [full[(r["g"],) + _key(r)] for r in tune]
+    test = [full[(r["g"],) + _key(r)] for r in test]
     _write_jsonl(args.out_dir / "tune.jsonl.gz", tune)
     _write_jsonl(args.out_dir / "test.jsonl.gz", test)
     for name, rs in (("直しの組", tune), ("試験の組", test)):
         nr = sum(under_riichi(r["position"]) for r in rs)
         print(f"{name}: {len(rs)} 局面（立直がかかっている {nr}）、半荘 {len({r['g'] for r in rs})}")
-    print(f"半荘 {len(files)}（除いた半荘 {len(exclude)} を含む）、候補の局面 {len(rows)}")
+    print(f"半荘 {len(files)}（除いた半荘 {len(exclude)} を含む）、候補の局面 {n_rows}")
 
 
 # ---- PC（riichienv と torch）
