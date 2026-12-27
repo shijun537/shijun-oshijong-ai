@@ -17,6 +17,12 @@
   M0（前後の比べ）: ベンチマーク A v1 の打牌の問（D3・D3c）で、相談の1位が autobench の argmax と同じか
     python research/advice/advise.py m0 --questions runs/chiitoitsu/autobench-v1.jsonl.gz --main it_01000=... --sub e8-imit=...
 
+  12/27 事実の表に4つ足した版（shape）の前後の比べ（同じ試験の組。c1 の線は前のまま）:
+    python research/advice/advise.py pick ...（上と同じ） --out-dir runs/advice-v1 --expect-same runs/advice/test.jsonl.gz
+    python research/advice/advise.py run --facts base  --positions runs/advice-v1/test.jsonl.gz --threshold-file runs/advice/threshold.json ... --out runs/advice-v1/test-base.jsonl.gz
+    python research/advice/advise.py run --facts shape --positions runs/advice-v1/test.jsonl.gz --threshold-file runs/advice/threshold.json ... --out runs/advice-v1/test-shape.jsonl.gz
+    python research/advice/advise.py compare --before runs/advice-v1/test-base.jsonl.gz --after runs/advice-v1/test-shape.jsonl.gz --out runs/advice-v1/compare.json
+
   M4 の用紙（riichienv も torch も要らない）: 試験の組の出力から10局面を選び、確かめの用紙を作る
     python research/advice/advise.py m4 --outputs runs/advice/test-out.jsonl.gz --positions runs/advice/test.jsonl.gz \\
         --out runs/advice/m4-sheet.md
@@ -39,7 +45,7 @@ sys.path.insert(0, str(ROOT))
 from research.advice.confidence import assess, threshold_from  # noqa: E402
 from research.advice.explain import DISCLAIMER, TEXT_LIMIT, check_text, render  # noqa: E402
 from research.advice.facts import facts_for  # noqa: E402
-from research.advice.position import NeedInfo, positions_in_game, shape_report, validate  # noqa: E402
+from research.advice.position import REQUIRED_SHAPE, NeedInfo, positions_in_game, shape_report, validate  # noqa: E402
 from research.chiitoitsu.replay import game_id, read_events  # noqa: E402
 
 N_TUNE, N_TEST = 100, 300
@@ -108,6 +114,12 @@ def pick(args):
     tune = choose([r for r in rows if r["g"] in tune_g], N_TUNE, args.seed, "tune")
     test = choose([r for r in rows if r["g"] not in tune_g], N_TEST, args.seed, "test")
     assert not ({r["g"] for r in tune} & {r["g"] for r in test})
+    if args.expect_same:   # 同じ試験の組を作り直せたか（12/27: 欄を足して選び直すとき）
+        old = {f"{r['g']}:{r['ky']}:{r['seat']}:{r['dahai_n']}" for r in _read_jsonl(args.expect_same)}
+        new = {f"{r['g']}:{r['ky']}:{r['seat']}:{r['dahai_n']}" for r in test}
+        print(f"前の試験の組と同じ局面: {len(old & new)} / 前 {len(old)}・今 {len(new)}")
+        if old != new:
+            raise SystemExit("選び直した試験の組が前と違います。止めます（同じ組で比べられない）。")
     _write_jsonl(args.out_dir / "tune.jsonl.gz", tune)
     _write_jsonl(args.out_dir / "test.jsonl.gz", test)
     for name, rs in (("直しの組", tune), ("試験の組", test)):
@@ -163,9 +175,9 @@ def find_obs(steps, row):
     return _find(steps, rec)
 
 
-def advise_one(row, obs, models, threshold):
+def advise_one(row, obs, models, threshold, version="base"):
     pos = validate(row["position"])
-    facts = facts_for(pos)
+    facts = facts_for(pos, version)
     (main_name, main), (_, sub) = models
     main_ranked, other = discard_logits(obs, main)
     sub_ranked, _ = discard_logits(obs, sub)
@@ -186,7 +198,8 @@ def advise_one(row, obs, models, threshold):
 def run(args):
     from research.chiitoitsu.pc_common import discard_steps
     rows = _read_jsonl(args.positions)
-    shape_report(rows)
+    shape_report(rows, REQUIRED_SHAPE if args.facts == "shape" else ())
+    print(f"事実の表の版: {args.facts}")
     models = load_models([args.main, args.sub])
     threshold = None
     if args.threshold_file:
@@ -203,7 +216,7 @@ def run(args):
                 missing += 1
                 continue
             try:
-                out.append(advise_one(r, obs[0], models, threshold))
+                out.append(advise_one(r, obs[0], models, threshold, args.facts))
             except (NeedInfo, RuntimeError) as e:
                 errors.append(f"{r['g']}:{r['ky']}:{r['seat']}:{r['dahai_n']} {e}")
     if args.tune:
@@ -227,11 +240,16 @@ def run(args):
         cnt["unexplained"] += o["conf"]["unexplained"]
         cnt["top_eq_observed"] += o["main_top"] == o["observed"]
         cnt["non_discard_top"] += o["overall_non_discard"] is not None
-    summary = {"positions": len(rows), "advised": n, "unmatched": missing, "errors": len(errors),
+    for o in out:
+        for k, v in o["conf"]["favors"].items():
+            if v:
+                cnt[f"favor_{k}_{v}"] += 1
+    summary = {"facts_version": args.facts, "positions": len(rows), "advised": n, "unmatched": missing, "errors": len(errors),
                "M1_text_fact_mismatch": cnt["m1_bad"], "M3_within_200_chars": cnt["m3_within"],
                "disclaimer_missing": cnt["disclaimer_missing"], "hesitate_mark": cnt["hesitate"],
                "c2_split": cnt["split"], "c4_unexplained": cnt["unexplained"],
                "record_top_equals_observed": cnt["top_eq_observed"], "record_argmax_not_discard": cnt["non_discard_top"],
+               "favors_count": {k[len("favor_"):]: v for k, v in sorted(cnt.items()) if k.startswith("favor_")},
                "error_examples": errors[:20],
                # M1 を外れたとき、PC で中身が見えるように食い違いと文を書き出す（12/25 の外れのあとに足した）
                "M1_examples": [{"id": o["id"], "errors": o["check_errors"], "text": o["text"]}
@@ -347,6 +365,57 @@ def m4(args):
     print(f"記録: c4 の内わけ {dict(c4)}（全 {len(outs)} 件のうち）")
 
 
+def compare(args):
+    """同じ試験の組で、事実の表の版の前後を比べる（12/27、results.md に書いた線）。
+
+    主: c4（数えている事実がどれも1位を指さない）の割合の差と95%区間（局面ごとの対の引き直し。1半荘1局面なので
+        半荘ごとの引き直しと同じ）。
+    反証（1回）: 足した項目（形・整理）が1位と2位のどちらを指すか。足すほど c4 は機械的に減りうるので、
+        足した項目が1位を指す割合が半分を区間の下でも超えるかを見る。
+    """
+    before = {o["id"]: o for o in _read_jsonl(args.before)}
+    after = {o["id"]: o for o in _read_jsonl(args.after)}
+    print(f"前 {len(before)}・後 {len(after)}・同じ局面 {len(set(before) & set(after))}")
+    if set(before) != set(after):
+        raise SystemExit("前と後で局面が違います。止めます（同じ組で比べられない）。")
+    ids = sorted(before)
+    same_top = sum(before[i]["main_top"] == after[i]["main_top"] for i in ids)
+    if same_top != len(ids):
+        raise SystemExit(f"AI の1位が前後で違う局面が {len(ids) - same_top} 件あります。事実の表は手を変えないはずなので止めます。")
+    d = [int(before[i]["conf"]["unexplained"]) - int(after[i]["conf"]["unexplained"]) for i in ids]
+    n = len(ids)
+    rnd = random.Random(f"{args.seed}:compare")
+    boots = sorted(sum(d[rnd.randrange(n)] for _ in range(n)) / n for _ in range(args.boot))
+    lo, hi = boots[int(0.025 * args.boot)], boots[int(0.975 * args.boot) - 1]
+    c4b = sum(before[i]["conf"]["unexplained"] for i in ids)
+    c4a = sum(after[i]["conf"]["unexplained"] for i in ids)
+    new = Counter()
+    for i in ids:
+        for k in ("形", "整理"):
+            v = after[i]["conf"]["favors"].get(k)
+            if v:
+                new[(k, v)] += 1
+    na = sum(v for (k, s), v in new.items() if s == "a")
+    nb = sum(v for (k, s), v in new.items() if s == "b")
+    p = na / (na + nb) if na + nb else None
+    # 1位を指す割合の95%区間（Wilson）
+    if na + nb:
+        z, m = 1.96, na + nb
+        c = (p + z * z / (2 * m)) / (1 + z * z / m)
+        h = z * math.sqrt(p * (1 - p) / m + z * z / (4 * m * m)) / (1 + z * z / m)
+        ci = (c - h, c + h)
+    else:
+        ci = (None, None)
+    res = {"n": n, "c4_before": c4b, "c4_after": c4a, "reduction_rate": sum(d) / n, "reduction_ci95": [lo, hi],
+           "new_categories": {f"{k}:{s}": v for (k, s), v in sorted(new.items())},
+           "new_point_to_top1": na, "new_point_to_top2": nb, "share_top1": p, "share_top1_ci95": list(ci),
+           "M1_after": sum(bool(after[i]["check_errors"]) for i in ids),
+           "M3_after_within_200": sum(after[i]["body_chars"] <= TEXT_LIMIT for i in ids)}
+    print(json.dumps(res, ensure_ascii=False, indent=1))
+    if args.out:
+        args.out.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -357,6 +426,7 @@ def main(argv=None):
     p.add_argument("--exclude", type=Path, action="append", help="同じ半荘を使わない記録（sample・autobench の問）")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out-dir", type=Path, required=True)
+    p.add_argument("--expect-same", type=Path, help="前の試験の組（test.jsonl.gz）。選び直した組が違えば止める")
     r = sub.add_parser("run")
     r.add_argument("--positions", type=Path, required=True)
     r.add_argument("--main", required=True, help="名前=チェックポイント（主のモデル。決定: it_01000）")
@@ -364,6 +434,8 @@ def main(argv=None):
     r.add_argument("--tune", action="store_true", help="c1 の線を決めて書く（直しの組だけで使う）")
     r.add_argument("--quantile", type=float, default=0.3)
     r.add_argument("--threshold-file", type=Path)
+    r.add_argument("--facts", choices=("base", "shape"), default="shape",
+                   help="事実の表の版。base = 12/25 の v0a のまま（前後の比べの「前」）、shape = 4つ足した版")
     r.add_argument("--out", type=Path, required=True)
     q = sub.add_parser("m0")
     q.add_argument("--questions", type=Path, required=True)
@@ -375,12 +447,18 @@ def main(argv=None):
     w.add_argument("--per-group", type=int, default=5)
     w.add_argument("--seed", type=int, default=0)
     w.add_argument("--out", type=Path, required=True)
+    c = sub.add_parser("compare")
+    c.add_argument("--before", type=Path, required=True)
+    c.add_argument("--after", type=Path, required=True)
+    c.add_argument("--boot", type=int, default=2000)
+    c.add_argument("--seed", type=int, default=0)
+    c.add_argument("--out", type=Path)
     args = ap.parse_args(argv)
     if args.cmd in ("run", "m0"):
         sys.path.insert(0, str(ROOT / "tools"))
     if args.cmd == "run" and not args.tune and not args.threshold_file:
         ap.error("試験の組は --threshold-file（直しの組で決めた線）が要ります")
-    {"pick": pick, "run": run, "m0": m0, "m4": m4}[args.cmd](args)
+    {"pick": pick, "run": run, "m0": m0, "m4": m4, "compare": compare}[args.cmd](args)
 
 
 if __name__ == "__main__":

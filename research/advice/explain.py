@@ -38,6 +38,14 @@ def cand_line(pos, f):
     parts = [f"{name(f['tile'])}  {s}{form_note(f)}"]
     if f["shanten"] >= 0 and f["uk_total"]:
         parts.append(f"受け入れ {f['uk_kinds']}種{f['uk_total']}枚")
+    if f.get("good_rate") is not None:
+        parts.append(f"良形率 {f['good_rate']}%")
+    elif f.get("next_uk") is not None and f["shanten"] >= 1:
+        parts.append(f"二手先の受け入れ 平均{f['next_uk']}枚")
+    if f.get("isolated"):
+        parts.append(f["isolated"] + ("（ドラ）" if f.get("dora_honor") else ""))
+    elif f.get("dora_honor"):
+        parts.append("ドラの字牌")
     if f["danger"]:
         parts.append(danger_text(pos, f))
     return "。".join(parts) + "。"
@@ -55,6 +63,13 @@ def diff_sentences(pos, a, b, fav):
                 out.append(f"{nx} は受け入れが{x['uk_total'] - y['uk_total']}枚多い")
         if fav.get("安全") == side:
             out.append(f"{nx} は{danger_text(pos, x)}")
+        if fav.get("形") == side:
+            if x.get("good_rate") is not None and y.get("good_rate") is not None and x["good_rate"] != y["good_rate"]:
+                out.append(f"{nx} は良形率が高い")
+            else:
+                out.append(f"{nx} は二手先の受け入れが多い")
+        if fav.get("整理") == side:
+            out.append(f"{nx} は浮き牌（{x['isolated']}）")
         if fav.get("打点") == side:
             if x["dora_kept"] != y["dora_kept"]:
                 out.append(f"{nx} はドラ（赤を含む）が{x['dora_kept']}枚残る")
@@ -77,6 +92,19 @@ def score_line(pos):
     return "、".join(parts) + ("（オーラス）" if s["orasu"] else "") + "。"
 
 
+def others_line(pos):
+    """他家の副露の数と巡目（shape の版。副露が2つ以上の人がいるときだけ）。"""
+    mo = pos.get("melds_others")
+    if not mo:
+        return None
+    from research.advice.facts import SEAT_JA
+    many = [(s, mo[s]) for s in range(4) if s != pos["seat"] and mo[s] >= 2]
+    if not many:
+        return None
+    return "他家の副露: " + "、".join(f"{SEAT_JA[(s - pos['seat']) % 4]} {n}つ" for s, n in many) + \
+        f"（今 {pos['turn']}巡目）。"
+
+
 def render(pos, facts, main_ranked, probs, conf, main_name="it_01000", overall_non_discard=None):
     """説明の文（str）と、使った事実（dict）を返す。"""
     cands = candidates(main_ranked, probs, pos.get("user_candidates", []))
@@ -95,6 +123,9 @@ def render(pos, facts, main_ranked, probs, conf, main_name="it_01000", overall_n
     sl = score_line(pos)
     if sl:
         body.append(sl)
+    ol = others_line(pos) if "isolated" in facts[top] else None
+    if ol:
+        body.append(ol)
     reasons = []
     if conf["hesitate"]:
         reasons.append("おすすめの一番目と二番目が、ほとんど同じくらいの手です。")
@@ -132,6 +163,9 @@ def check_text(text, pos, facts, cands):
     for t in cands:
         f = facts[t]
         allowed |= {str(f["uk_kinds"]), str(f["uk_total"]), str(f["dora_kept"])}
+        for k in ("next_uk", "good_rate"):
+            if f.get(k) is not None:
+                allowed.add(str(f[k]))
         if f.get("honor_seen") is not None and f["danger"]:
             allowed.add(str(f["honor_seen"]))
     shown = facts[cands[0]]
@@ -139,6 +173,8 @@ def check_text(text, pos, facts, cands):
         allowed.add(str(abs(shown["uk_total"] - facts[t]["uk_total"])))
     s = score_situation(pos)
     allowed |= {str(s["place"]), str(s["gap_above"]), str(s["gap_below"])}
+    if pos.get("melds_others"):
+        allowed |= {str(n) for n in pos["melds_others"]} | {str(pos["turn"])}
     bad = []
     body = text.replace(RANK_LINE, "")
     for n in NUM_RE.findall(body):

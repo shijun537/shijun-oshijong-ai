@@ -264,6 +264,84 @@ def test_m4_sheet():
     print("M4 の用紙: OK")
 
 
+def test_shape_facts():
+    """12/27 に足した事実（浮き牌・良形率・二手先の受け入れ・ドラの字牌）と、形・整理の向き。"""
+    from research.advice.facts import isolation
+    h = parse_hand("1m5m9m2p3p7s1z1z5z")
+    t = parse_tiles
+    assert isolation(h, t("1m")[0]) == "孤立した么九牌"
+    assert isolation(h, t("5m")[0]) == "孤立した数牌"
+    assert isolation(h, t("7s")[0]) == "孤立した数牌"
+    assert isolation(h, t("2p")[0]) is None                 # 3p が隣にある
+    assert isolation(h, 27) is None and isolation(h, 31) == "孤立した字牌"
+    h2 = parse_hand("13m")
+    assert isolation(h2, t("1m")[0]) is None                # 2つ以内（嵌張の形）
+    p = validate(base_pos("123456m345p68s9s1z5z", dora=[31]))
+    f = facts_for(p, "shape")
+    assert f[31]["isolated"] == "孤立した字牌" and f[31]["dora_honor"]
+    assert f[27]["isolated"] == "孤立した字牌"
+    one = [x for x in f.values() if x["shanten"] == 1]
+    assert one and all(x["good_rate"] is not None and x["next_uk"] is not None for x in one)
+    assert all("isolated" not in x for x in facts_for(p, "base").values())   # base は前のまま
+    a = {"shanten": 1, "uk_total": 10, "dora_kept": 0, "yaku": [], "danger": {}, "good_rate": 60, "next_uk": 5,
+         "isolated": "孤立した字牌"}
+    b = {**a, "good_rate": 40, "isolated": None}
+    fav = favors(a, b)
+    assert fav["形"] == "a" and fav["整理"] == "a"
+    b2 = {**a, "shanten": 2, "good_rate": None, "next_uk": 9}
+    assert favors(a, b2)["形"] is None                       # 向聴数が違えば形は比べない
+    print("足した事実（形・浮き牌）: OK")
+
+
+def test_dry_run_shape():
+    """shape の版でも、PC と同じ形の作り物の局面の全部で M1 が0件（loops.md の決まり4）。"""
+    rnd = random.Random(11)
+    n = iso = others = 0
+    for i in range(16):
+        for r in positions_in_game(riichi_game(rnd, south=i % 2 == 1), "x", "g")[::2]:
+            pos = validate(r["position"])
+            pos["melds_others"] = [rnd.choice([0, 0, 1, 2, 3]) for _ in range(4)]   # 作り物の対局は鳴きが無いので数だけ振る
+            facts = facts_for(pos, "shape")
+            main, sub = fake_ranked(facts, rnd), fake_ranked(facts, rnd)
+            conf = assess(pos, facts, main, sub, 0.5)
+            text, meta = render(pos, facts, main, advise.softmax_of(main), conf, "it_01000", None)
+            errs = check_text(text, pos, facts, meta["candidates"])
+            assert not errs, (errs, text)
+            n += 1
+            iso += "孤立した" in text
+            others += "他家の副露" in text
+    assert n > 250 and iso > 50 and others > 30, (n, iso, others)
+    print(f"shape の版の乾いた走り（{n} 局面、浮き牌の文 {iso}、他家の副露の行 {others}）: M1 0件 OK")
+
+
+def test_compare():
+    rnd = random.Random(4)
+    rows = [r for i in range(6) for r in positions_in_game(riichi_game(rnd), "x", f"g{i}")[::15]]
+    outs = {}
+    for v in ("base", "shape"):
+        rr = random.Random(7)
+        o = []
+        for r in rows:
+            pos = validate(r["position"])
+            facts = facts_for(pos, v)
+            main = fake_ranked(facts, rr)
+            conf = assess(pos, facts, main, main, 0.5)
+            text, meta = render(pos, facts, main, advise.softmax_of(main), conf, "it_01000", None)
+            o.append({"id": f"{r['g']}:{r['ky']}:{r['seat']}:{r['dahai_n']}", "main_top": main[0][0], "conf": conf,
+                      "check_errors": check_text(text, pos, facts, meta["candidates"]),
+                      "body_chars": meta["body_chars"]})
+        outs[v] = o
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        advise._write_jsonl(d / "b.jsonl.gz", outs["base"])
+        advise._write_jsonl(d / "a.jsonl.gz", outs["shape"])
+        advise.main(["compare", "--before", str(d / "b.jsonl.gz"), "--after", str(d / "a.jsonl.gz"),
+                     "--boot", "200", "--out", str(d / "c.json")])
+        res = json.loads((d / "c.json").read_text(encoding="utf-8"))
+        assert res["n"] == len(rows) and res["c4_after"] <= res["c4_before"] and res["M1_after"] == 0
+    print("前後の比べ（compare）: OK")
+
+
 def test_candidates_keep_user():
     ranked = [(i, 10 - i) for i in range(8)]
     probs = {i: 0.01 for i in range(8)}
@@ -307,6 +385,9 @@ if __name__ == "__main__":
     test_render_under_riichi()
     test_dry_run_like_pc()
     test_m4_sheet()
+    test_shape_facts()
+    test_dry_run_shape()
+    test_compare()
     test_candidates_keep_user()
     test_pick_splits_by_game()
     print("すべて OK")

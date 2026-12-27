@@ -78,8 +78,30 @@ def score_situation(pos):
             "orasu": pos["round"] in ("S4", "W4"), "south": pos["round"][0] in ("S", "W")}
 
 
-def facts_for(pos):
-    """{打てる牌の種類: 事実の dict}。"""
+FACT_VERSIONS = ("base", "shape")   # base = v0a のまま、shape = 12/27 に4つ足した版（形・浮き牌・他家の副露・ドラの字牌）
+YAOCHU = {0, 8, 9, 17, 18, 26} | set(range(27, 34))
+
+
+def isolation(hand14, t):
+    """切る牌が浮き牌か: 1枚だけで、同じ色の2つ以内に牌が無い（字牌は1枚だけ）。返り値は分類名か None。"""
+    if hand14[t] != 1:
+        return None
+    if t < 27:
+        base = t - t % 9
+        near = [x for x in range(max(base, t - 2), min(base + 8, t + 2) + 1) if x != t]
+        if any(hand14[x] for x in near):
+            return None
+        return "孤立した么九牌" if t in YAOCHU else "孤立した数牌"
+    return "孤立した字牌"
+
+
+ISOLATION_RANK = {"孤立した字牌": 0, "孤立した么九牌": 0, "孤立した数牌": 1, None: 2}
+
+
+def facts_for(pos, version="base"):
+    """{打てる牌の種類: 事実の dict}。version="shape" で、2手先の受け入れ・良形率・浮き牌・ドラの字牌を足す。"""
+    if version not in FACT_VERSIONS:
+        raise ValueError(f"version は {FACT_VERSIONS} のどれか: {version!r}")
     hand = list(pos["hand"])
     melds = pos["melds"]
     an = Analyzer(melds=melds, visible=pos["visible"], forms="regular" if melds else "all")
@@ -92,6 +114,13 @@ def facts_for(pos):
         hand[d] -= 1
         s = an.shanten(hand)
         uk = an.ukeire(hand, {d: 1}, base_shanten=s)
+        extra = {}
+        if version == "shape":
+            nxt, good = an._second_step(hand, uk, {d: 1}) if s >= 1 else (None, None)
+            extra = {"next_uk": None if nxt is None else int(round(nxt)),
+                     "good_rate": None if good is None else int(round(100 * good)),
+                     "isolated": isolation(pos["hand"], d),
+                     "dora_honor": d >= 27 and d in pos["dora"]}
         forms = {"regular": regular_shanten(hand, melds)}
         if melds == 0:
             forms["chiitoi"] = chiitoi_shanten(hand)
@@ -110,7 +139,7 @@ def facts_for(pos):
         hand[d] += 1
         out[d] = {"tile": d, "shanten": s, "forms": forms, "uk_kinds": uk.kinds, "uk_total": uk.total,
                   "dora_kept": dora_kept, "yaku": yaku, "danger": danger(pos, d),
-                  "honor_seen": honor_seen(pos, d)}
+                  "honor_seen": honor_seen(pos, d), **extra}
         if s <= WIN_PROB_MAX_SHANTEN:
             win[d] = None
     if win:
@@ -149,8 +178,22 @@ def danger_text(pos, f):
 
 
 def favors(a, b):
-    """1位 a と2位 b の事実を比べ、項目ごとにどちらに有利か（"a" / "b" / None）を返す。"""
+    """1位 a と2位 b の事実を比べ、項目ごとにどちらに有利か（"a" / "b" / None）を返す。
+
+    shape の事実があれば2つ足す（人のセオリー。12/27 の M4 の答えから）:
+      形  向聴数が同じとき、良形率（一向聴のとき）が高い方、無ければ2手先の受け入れの平均が多い方
+      整理 浮き牌（孤立した字牌・么九牌 ＞ 孤立した数牌 ＞ 浮いていない牌）を切る方
+    """
     res = {}
+    if "isolated" in a and "isolated" in b:
+        res["形"] = None
+        if a["shanten"] == b["shanten"]:
+            if a["good_rate"] is not None and b["good_rate"] is not None and a["good_rate"] != b["good_rate"]:
+                res["形"] = "a" if a["good_rate"] > b["good_rate"] else "b"
+            elif a["next_uk"] is not None and b["next_uk"] is not None and a["next_uk"] != b["next_uk"]:
+                res["形"] = "a" if a["next_uk"] > b["next_uk"] else "b"
+        ra, rb = ISOLATION_RANK[a["isolated"]], ISOLATION_RANK[b["isolated"]]
+        res["整理"] = None if ra == rb else ("a" if ra < rb else "b")
     if a["shanten"] != b["shanten"]:
         res["速さ"] = "a" if a["shanten"] < b["shanten"] else "b"
     elif a["uk_total"] != b["uk_total"]:

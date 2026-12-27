@@ -20,6 +20,7 @@
   rule        "tenhou-4p" など                                       必須（3人打ちは断る）
   assumed_fields  仮定で埋めた欄の一覧（読む側が仮定を見分ける）
   user_candidates 利用者が迷っている手（牌の種類）                   あるとよい
+  melds_others    4人の副露の数（自分の席も入る）                      shape の版で必須（12/27 に足した）
 """
 
 from __future__ import annotations
@@ -132,21 +133,24 @@ def positions_in_game(events, path="", gid=""):
             "genbutsu": [sorted(k.safe[s]) if riichi[s] else [] for s in range(4)],
             "rivers": [list(map(list, r)) for r in k.river_seq], "visible": vis,
             "turn": k.discards[a] + 1, "wall": k.wall, "rule": "tenhou-4p", "assumed_fields": [],
-            "user_candidates": [],
+            "user_candidates": [], "melds_others": list(k.melds),
         }
         out.append({"file": str(path), "g": gid, "ky": ky, "seat": a, "dahai_n": k.dahai_n[a],
                     "observed": mjai_to_tile(e["pai"]), "position": pos})
     return out
 
 
-def shape_report(rows):
+REQUIRED_SHAPE = ("melds_others",)
+
+
+def shape_report(rows, extra_required=()):
     """道具の最初に、読んだ記録の欄と件数を書き出す（loops.md の決まり3）。要る欄が無い記録があれば止める。"""
     fields, bad = {}, 0
     for r in rows:
         p = r.get("position", r)
         for f in p:
             fields[f] = fields.get(f, 0) + 1
-        if any(p.get(f) is None for f in REQUIRED):
+        if any(p.get(f) is None for f in REQUIRED + tuple(extra_required)):
             bad += 1
     print(f"局面 {len(rows)} 件。欄と件数: {dict(sorted(fields.items()))}")
     if bad:
