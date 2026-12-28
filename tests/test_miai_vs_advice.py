@@ -26,6 +26,10 @@ def test_cand_tile_shapes():
     assert mva.cand_tile({"mjai": {"type": "dahai", "pai": "5mr"}}) == (mjai_to_tile("5m"), False)
     assert mva.cand_tile({"label": "reach_dahai", "mjai": [{"type": "reach"}, {"type": "dahai", "pai": "E"}]}) == (27, True)
     assert mva.cand_tile({"mjai": {"type": "reach", "pai": "9s"}}) == (mjai_to_tile("9s"), True)
+    # mikiri が実際に返す形（12/28 の PC の probe）
+    assert mva.cand_tile({"action_id": 184, "prob": 2.7e-09, "label": "reach+dahai 1p (tedashi)",
+                          "mjai": {"type": "reach_dahai", "actor": 1, "pai": "1p", "tsumogiri": False}}) == (mjai_to_tile("1p"), True)
+    assert mva.cand_tile({"label": "dahai 1p (tedashi)", "mjai": {"type": "dahai", "actor": 1, "pai": "1p", "tsumogiri": False}}) == (mjai_to_tile("1p"), False)
     assert mva.cand_tile({"label": "hora", "mjai": {"type": "hora"}}) == (None, False)
     assert mva.cand_tile({"label": "none", "mjai": None}) == (None, False)
     for bad in ({"label": "reach_dahai", "mjai": {"type": "reach"}}, {"mjai": None}):

@@ -57,7 +57,10 @@ def cand_tile(c):
     """候補の手の打牌の種類（0〜33）と立直つきか。打牌を含まない手は (None, False)。読めなければ ValueError。"""
     m = c.get("mjai")
     acts = m if isinstance(m, list) else [m] if isinstance(m, dict) else []
-    reach = any(a.get("type") == "reach" for a in acts) or "reach" in str(c.get("label", "")).lower()
+    reach = any(a.get("type") in ("reach", "reach_dahai") for a in acts) or "reach" in str(c.get("label", "")).lower()
+    for a in acts:
+        if a.get("type") == "reach_dahai" and a.get("pai"):   # mikiri の形（12/28 に PC の probe で確かめた）
+            return mjai_to_tile(a["pai"]), True
     for a in acts:
         if a.get("type") == "dahai" and a.get("pai"):
             return mjai_to_tile(a["pai"]), reach
@@ -111,8 +114,8 @@ class StubSession:
             assert p != "?"
             return {"acted": True, "reply": {"type": "dahai", "actor": self.seat, "pai": p, "tsumogiri": True}, "top_k": [
                 {"prob": 0.6, "label": "dahai", "mjai": {"type": "dahai", "actor": self.seat, "pai": p, "tsumogiri": True}},
-                {"prob": 0.3, "label": "reach_dahai", "mjai": [{"type": "reach", "actor": self.seat},
-                                                              {"type": "dahai", "actor": self.seat, "pai": p}]},
+                {"prob": 0.3, "label": f"reach+dahai {p} (tsumogiri)",
+                 "mjai": {"type": "reach_dahai", "actor": self.seat, "pai": p, "tsumogiri": True}},
                 {"prob": 0.1, "label": "hora", "mjai": {"type": "hora", "actor": self.seat}}]}
         if ev.get("actor") == self.seat and ev.get("type") in ("chi", "pon"):
             p = ev["consumed"][0]
